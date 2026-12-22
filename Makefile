@@ -1,4 +1,4 @@
-.PHONY: generate build test install dmg clean forget-extra-apps helper proxy
+.PHONY: generate build test install dmg clean forget-extra-apps helper proxy android-rust android-test android-apk android-install
 
 XCODEBUILD = xcodebuild \
 	-project CheckpointVPNOneClick.xcodeproj \
@@ -39,3 +39,15 @@ dmg: generate helper proxy
 clean:
 	rm -rf build TunnelHelper/dist ProxyHelper/dist
 	rm -rf Vendor/snx-rs/target
+
+android-rust:
+	./Scripts/build-android.sh rust
+
+android-test:
+	./Scripts/build-android.sh test
+
+android-apk:
+	./Scripts/build-android.sh apk
+
+android-install:
+	./Scripts/build-android.sh install

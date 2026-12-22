@@ -360,35 +360,66 @@ impl VpnTunnel for SslTunnel {
             .as_deref()
             .unwrap_or(TunnelParams::DEFAULT_SSL_IF_NAME);
 
-        let tun = TunDevice::new(name_hint)?;
-        let tun_name = tun.name().to_owned();
-
-        let device_config = DeviceConfig {
-            name: tun_name.clone(),
-            mtu: self.params.mtu,
-            address: netmask
-                .and_then(|netmask| Ipv4Net::with_netmask(ip_address, netmask).ok())
-                .unwrap_or_else(|| Ipv4Net::from(ip_address)),
-            allow_forwarding: self.params.allow_forwarding,
-        };
-
-        Platform::get()
-            .new_network_interface()
-            .configure_device(&device_config)
-            .await?;
-
-        let dev = tun.inner();
-        let tun_sender = dev.clone();
-        let tun_receiver = dev.clone();
-
-        self.tun_device = Some(tun);
-
         let resolver_config = self.make_resolver_config().await;
 
-        self.setup_routing(&device_config).await?;
-        if !self.params.no_dns {
-            self.setup_dns(&resolver_config, &tun_name, false).await?;
-        }
+        #[cfg(not(target_os = "android"))]
+        let (tun_name, dev) = {
+            let tun = TunDevice::new(name_hint)?;
+            let tun_name = tun.name().to_owned();
+
+            let device_config = DeviceConfig {
+                name: tun_name.clone(),
+                mtu: self.params.mtu,
+                address: netmask
+                    .and_then(|netmask| Ipv4Net::with_netmask(ip_address, netmask).ok())
+                    .unwrap_or_else(|| Ipv4Net::from(ip_address)),
+                allow_forwarding: self.params.allow_forwarding,
+            };
+
+            Platform::get()
+                .new_network_interface()
+                .configure_device(&device_config)
+                .await?;
+
+            let dev = tun.inner();
+            self.tun_device = Some(tun);
+
+            self.setup_routing(&device_config).await?;
+            if !self.params.no_dns {
+                self.setup_dns(&resolver_config, &tun_name, false).await?;
+            }
+            (tun_name, dev)
+        };
+
+        #[cfg(target_os = "android")]
+        let (tun_name, dev) = {
+            let name_hint = name_hint.to_owned();
+            crate::platform::android::reset_pending_spec();
+            let device_config = DeviceConfig {
+                name: name_hint.clone(),
+                mtu: self.params.mtu,
+                address: netmask
+                    .and_then(|netmask| Ipv4Net::with_netmask(ip_address, netmask).ok())
+                    .unwrap_or_else(|| Ipv4Net::from(ip_address)),
+                allow_forwarding: self.params.allow_forwarding,
+            };
+            Platform::get()
+                .new_network_interface()
+                .configure_device(&device_config)
+                .await?;
+            self.setup_routing(&device_config).await?;
+            if !self.params.no_dns {
+                self.setup_dns(&resolver_config, &name_hint, false).await?;
+            }
+            let tun = TunDevice::new(&name_hint)?;
+            let tun_name = tun.name().to_owned();
+            let dev = tun.inner();
+            self.tun_device = Some(tun);
+            (tun_name, dev)
+        };
+
+        let tun_sender = dev.clone();
+        let tun_receiver = dev.clone();
 
         let mut snx_receiver = self.receiver.take().unwrap();
 

@@ -1,0 +1,27 @@
+[package]
+name = "snxandroid"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0"
+
+[lib]
+name = "snxandroid"
+crate-type = ["cdylib"]
+
+[dependencies]
+snxcore = { path = "../../Vendor/snx-rs/crates/snxcore", features = ["vendored-openssl", "vendored-sqlite"] }
+anyhow = "1"
+ipnet = "2"
+jni = "0.21"
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-android = "0.2"
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"

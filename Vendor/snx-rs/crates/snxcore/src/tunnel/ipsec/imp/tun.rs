@@ -33,7 +33,7 @@ use crate::{
     tunnel::{
         GatewayConnector, TunnelCommand, TunnelEvent,
         device::TunDevice,
-        ipsec::{keepalive::KeepaliveRunner, scv::ScvRunner},
+        ipsec::keepalive::KeepaliveRunner,
     },
     util,
 };
@@ -229,31 +229,55 @@ impl TunIPsecTunnel {
             allow_forwarding: self.params.allow_forwarding,
         };
 
-        let tun = TunDevice::new(name_hint)?;
-        let tun_name = tun.name().to_owned();
-
-        Platform::get()
-            .new_network_interface()
-            .configure_device(&device_config)
-            .await?;
-
-        let dev = tun.inner();
-        let tun_sender = dev.clone();
-        let tun_receiver = dev.clone();
-
-        self.tun_device = Some(tun);
-
         let resolver_config = ResolverConfig::builder(self.params.clone(), Platform::get().get_features().await)
             .search_domains(&session.domains)
             .dns_servers(session.dns.iter().cloned())
             .build();
 
-        // Routing first (needs &mut self to stash the configurator), then DNS.
-        // Borrowing constraints prevent the earlier try_join.
-        self.setup_routing(&tun_name, &session).await?;
-        if !self.params.no_dns {
-            self.setup_dns(&resolver_config, &tun_name, false).await?;
-        }
+        #[cfg(not(target_os = "android"))]
+        let (tun_name, dev) = {
+            let tun = TunDevice::new(name_hint)?;
+            let tun_name = tun.name().to_owned();
+
+            Platform::get()
+                .new_network_interface()
+                .configure_device(&device_config)
+                .await?;
+
+            let dev = tun.inner();
+            self.tun_device = Some(tun);
+
+            // Routing first (needs &mut self to stash the configurator), then DNS.
+            // Borrowing constraints prevent the earlier try_join.
+            self.setup_routing(&tun_name, &session).await?;
+            if !self.params.no_dns {
+                self.setup_dns(&resolver_config, &tun_name, false).await?;
+            }
+            (tun_name, dev)
+        };
+
+        #[cfg(target_os = "android")]
+        let (tun_name, dev) = {
+            let name_hint = name_hint.to_owned();
+            // Android VpnService.Builder requires address, MTU, routes, and DNS before establish().
+            crate::platform::android::reset_pending_spec();
+            Platform::get()
+                .new_network_interface()
+                .configure_device(&device_config)
+                .await?;
+            self.setup_routing(&name_hint, &session).await?;
+            if !self.params.no_dns {
+                self.setup_dns(&resolver_config, &name_hint, false).await?;
+            }
+            let tun = TunDevice::new(&name_hint)?;
+            let tun_name = tun.name().to_owned();
+            let dev = tun.inner();
+            self.tun_device = Some(tun);
+            (tun_name, dev)
+        };
+
+        let tun_sender = dev.clone();
+        let tun_receiver = dev.clone();
 
         let mut snx_receiver = self.receiver.take().context("No receiver")?;
 
@@ -409,13 +433,17 @@ impl TunIPsecTunnel {
         let ka_run = keepalive_runner.run();
         pin_mut!(ka_run);
 
-        let scv_runner = ScvRunner::new(
+        #[cfg(not(target_os = "android"))]
+        let scv_runner = crate::tunnel::ipsec::scv::ScvRunner::new(
             self.gateway_information.connectivity_info.server_ip,
             tun_name.clone(),
             ready.clone(),
         );
 
+        #[cfg(not(target_os = "android"))]
         let scv_run = scv_runner.run();
+        #[cfg(target_os = "android")]
+        let scv_run = std::future::pending::<anyhow::Result<()>>();
         pin_mut!(scv_run);
 
         ready.store(true, Ordering::SeqCst);

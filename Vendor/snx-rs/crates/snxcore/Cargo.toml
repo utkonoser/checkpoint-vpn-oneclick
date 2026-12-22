@@ -30,7 +30,6 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 futures = "0.3"
 bytes = "1"
 hex = "0.4"
-tun = { version = "0.8", features = ["async"] }
 ipnet = {  version = "2", features = ["serde"] }
 libc = "0.2"
 base64 = "0.23"
@@ -53,6 +52,9 @@ hyper = { version = "1", default-features = false, features = ["server", "http1"
 hyper-util = "0.1"
 http-body-util = "0.1"
 rusqlite = { version = "0.40", features = [ "uuid" ] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tun = { version = "0.8", features = ["async"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio"] }

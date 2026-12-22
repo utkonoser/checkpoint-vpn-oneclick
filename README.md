@@ -1,13 +1,14 @@
 # Checkpoint VPN One-Click
 
-macOS menu-bar client for **Check Point** remote access. Uses a vendored [snx-rs](https://github.com/ancwrd1/snx-rs) AGPL fork (`snxcore`) and connects with a saved password + live TOTP — no official Check Point UI.
+macOS menu-bar and **Android (APK)** client for **Check Point** remote access. Uses a vendored [snx-rs](https://github.com/ancwrd1/snx-rs) AGPL fork (`snxcore`) and connects with a saved password + live TOTP — no official Check Point UI.
 
 **Split-tunnel by default** (`default-route=false`): the VPN does not take the whole internet. Optionally list **CIDRs / IPs / hostnames** so only those destinations go through the tunnel.
 
 | Piece | Role |
 |-------|------|
-| Menu bar Swift app | UI, secrets, TOTP |
-| Root helper + utun | `CheckpointVPNTunnel` |
+| macOS menu bar Swift app | UI, secrets, TOTP |
+| macOS root helper + utun | `CheckpointVPNTunnel` |
+| Android app (`android/`) | Kotlin/Compose UI, Quick Settings tile, `VpnService` + `libsnxandroid.so` (Check Point VPN only, no root) |
 
 Not affiliated with Check Point.
 
@@ -28,13 +29,24 @@ Secrets live in `~/Library/Application Support/CheckpointVPNOneClick/secrets.pli
 
 ## Download
 
-- [Latest release](https://github.com/utkonoser/checkpoint-vpn-oneclick/releases/latest)
+- [Latest release](https://github.com/utkonoser/checkpoint-vpn-oneclick/releases/latest) — includes both **macOS DMG** and **Android APK** (`arm64-v8a`).
 
-Builds are **ad-hoc signed** (no Apple Developer ID). After installing, right-click → **Open**, or:
+**macOS**: builds are **ad-hoc signed** (no Apple Developer ID). After installing, right-click → **Open**, or:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/CheckpointVPNOneClick.app
 ```
+
+**Android**: download `CheckpointVPNOneClick-*-android-arm64.apk` (Android 13+, `arm64-v8a`, 16 KB page-aligned for Pixel) and sideload it directly on your phone. No root required.
+
+## Android (Check Point VPN)
+
+- **1-tap Quick Settings tile**: pull down Quick Settings → Edit → add the **Work VPN** tile to connect or disconnect without opening the app.
+- **Standard `VpnService` (no root)**: embeds `snxcore` in-process as `libsnxandroid.so` (userspace IPsec ESP over UDP/TCP-T + SSL fallback).
+- **Android Keystore secrets**: per-site password + TOTP secret encrypted with AES-256-GCM; live TOTP card with countdown and tap-to-copy.
+- **QR import**: scan with camera (Play Services Code Scanner), pick a QR screenshot from gallery, or paste Base32 / `otpauth://`.
+- **Split tunnel**: `default-route=false` with Include and Exclude lists (CIDRs / IPs / hostnames, `excludeRoute` on Android 13+) and gateway `Discover` for login types.
+- Scope on Android is Check Point work VPN only (no sing-box personal proxy).
 
 ## Requirements
 
@@ -123,7 +135,15 @@ make generate  # xcodegen → .xcodeproj
 make dmg       # local DMG under build/
 ```
 
-GitHub release: push a tag, then **Actions → Release → Run workflow** with that tag. Builds the macOS DMG and attaches it to the release.
+Android (requires JDK 17, Android SDK 35 + NDK 27, `cargo-ndk`, and `rustup target add aarch64-linux-android`):
+
+```bash
+make android-test     # Kotlin unit tests (TOTP + split destinations)
+make android-apk      # build libsnxandroid.so + signed release APK → build/CheckpointVPN-arm64.apk
+make android-install  # build and install to connected phone via adb
+```
+
+GitHub release: push a tag, then **Actions → Release → Run workflow** with that tag. Builds both the macOS DMG and the Android APK and attaches them to the release.
 
 ### After sleep / helper issues
 

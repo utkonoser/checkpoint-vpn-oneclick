@@ -19,3 +19,10 @@ CheckpointVPNOneClick.xcodeproj/project.xcworkspace/xcuserdata/
 TunnelHelper/dist/
 ProxyHelper/dist/
 Vendor/snx-rs/target/
+# Android build outputs
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/rust/target/

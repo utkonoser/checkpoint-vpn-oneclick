@@ -1,0 +1,3 @@
+-keep class com.checkpointvpn.oneclick.vpn.NativeBridge { *; }
+-keep interface com.checkpointvpn.oneclick.vpn.NativeCallbacks { *; }
+-keep class * implements com.checkpointvpn.oneclick.vpn.NativeCallbacks { *; }
