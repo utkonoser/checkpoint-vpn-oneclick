@@ -19,6 +19,7 @@ import com.checkpointvpn.oneclick.core.AppPrefs
 import com.checkpointvpn.oneclick.core.SecretStore
 import com.checkpointvpn.oneclick.core.SplitDestinations
 import com.checkpointvpn.oneclick.core.Totp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -198,6 +199,8 @@ class CheckpointVpnService : VpnService() {
                         lastError = lastError?.let(::friendlyError)
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Connect failed", e)
                 VpnStateHolder.update(this@CheckpointVpnService) {
@@ -216,6 +219,7 @@ class CheckpointVpnService : VpnService() {
     }
 
     private fun buildAndEstablishTun(site: String, specJson: String, ignoreRoutes: List<String>): Int {
+        if (userDisconnected.get()) return -1
         return try {
             val spec = JSONObject(specJson)
             val address = spec.getString("address")
@@ -290,6 +294,7 @@ class CheckpointVpnService : VpnService() {
 
     private fun disconnectAndStop() {
         userDisconnected.set(true)
+        connectJob?.cancel()
         NativeBridge.nativeDisconnect()
         VpnStateHolder.update(this) { it.copy(status = VpnStatus.IDLE, ipAddress = null) }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -398,7 +403,10 @@ class CheckpointVpnService : VpnService() {
 
         fun stop(context: Context) {
             val intent = Intent(context, CheckpointVpnService::class.java).setAction(ACTION_DISCONNECT)
-            context.startService(intent)
+            runCatching { context.startService(intent) }.onFailure {
+                NativeBridge.nativeDisconnect()
+                VpnStateHolder.update(context) { state -> state.copy(status = VpnStatus.IDLE, ipAddress = null) }
+            }
         }
     }
 }

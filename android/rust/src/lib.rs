@@ -1,6 +1,10 @@
 use std::{
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, Once},
+    sync::{
+        Arc, LazyLock, Mutex, Once,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use anyhow::{Context, anyhow};
@@ -39,12 +43,16 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
 });
 
 struct ActiveControl {
+    session_id: u64,
     cmd_tx: Option<mpsc::Sender<TunnelCommand>>,
     cancel_tx: Option<oneshot::Sender<()>>,
 }
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 static ACTIVE: LazyLock<Mutex<ActiveControl>> = LazyLock::new(|| {
     Mutex::new(ActiveControl {
+        session_id: 0,
         cmd_tx: None,
         cancel_tx: None,
     })
@@ -271,6 +279,8 @@ pub extern "system" fn Java_com_checkpointvpn_oneclick_vpn_NativeBridge_nativeCo
         Err(e) => return string_to_jstring(&env, &format!("Failed to pin callbacks: {e}")),
     };
 
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
+
     // Register TUN establishment bridge.
     let tun_vm = vm.clone();
     let tun_cb = cb_ref.clone();
@@ -303,13 +313,15 @@ pub extern "system" fn Java_com_checkpointvpn_oneclick_vpn_NativeBridge_nativeCo
 
     notify_state(&vm, &cb_ref, "connecting", "");
 
-    let result = RUNTIME.block_on(run_tunnel(req, vm.clone(), cb_ref.clone()));
+    let result = RUNTIME.block_on(run_tunnel(session_id, req, vm.clone(), cb_ref.clone()));
 
-    android::clear_tun_callback();
     {
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        active.cmd_tx = None;
-        active.cancel_tx = None;
+        if active.session_id == session_id {
+            active.cmd_tx = None;
+            active.cancel_tx = None;
+            android::clear_tun_callback();
+        }
     }
 
     notify_state(&vm, &cb_ref, "disconnected", "");
@@ -342,6 +354,7 @@ pub extern "system" fn Java_com_checkpointvpn_oneclick_vpn_NativeBridge_nativeDi
 }
 
 async fn run_tunnel(
+    session_id: u64,
     req: ConnectRequest,
     vm: Arc<JavaVM>,
     callbacks: Arc<GlobalRef>,
@@ -380,6 +393,7 @@ async fn run_tunnel(
 
     {
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        active.session_id = session_id;
         active.cancel_tx = Some(cancel_tx);
         active.cmd_tx = Some(cmd_tx.clone());
     }
@@ -439,7 +453,9 @@ async fn run_tunnel(
     // Auth finished; disconnect from here on uses cmd_tx.
     {
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        active.cancel_tx = None;
+        if active.session_id == session_id {
+            active.cancel_tx = None;
+        }
     }
 
     let (event_tx, mut event_rx) = mpsc::channel::<TunnelEvent>(32);
@@ -450,6 +466,7 @@ async fn run_tunnel(
 
     let event_loop = async move {
         while let Some(event) = event_rx.recv().await {
+            let is_disconnected = matches!(event, TunnelEvent::Disconnected);
             match &event {
                 TunnelEvent::Connected(info) => {
                     let detail = serde_json::to_string(&ConnectedDetail {
@@ -467,11 +484,22 @@ async fn run_tunnel(
             if let Err(e) = tunnel_connector.handle_tunnel_event(event).await {
                 warn!("handle_tunnel_event error: {e}");
             }
+            if is_disconnected {
+                break;
+            }
         }
-        let _ = tunnel_connector.terminate_tunnel(true).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            tunnel_connector.terminate_tunnel(true),
+        )
+        .await;
     };
 
-    let tunnel_fut = tunnel.run(cmd_rx, event_tx);
+    let tunnel_fut = async move {
+        let res = tunnel.run(cmd_rx, event_tx).await;
+        drop(tunnel);
+        res
+    };
     let (tunnel_res, ()) = tokio::join!(tunnel_fut, event_loop);
     tunnel_res
 }

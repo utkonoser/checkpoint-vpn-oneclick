@@ -301,20 +301,27 @@ impl TunIPsecTunnel {
             .unwrap_or_else(|e| e.into_inner())
             .set_params(session.esp_out.spi, session.esp_out.clone());
 
+        struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+        impl<T> Drop for AbortOnDrop<T> {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
         let sender = event_sender.clone();
 
-        tokio::task::spawn(async move {
+        let mut rekey_task = AbortOnDrop(tokio::task::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(10));
             interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
             while sender.send(TunnelEvent::RekeyCheck).await.is_ok() {
                 interval.tick().await;
             }
             Ok::<_, anyhow::Error>(())
-        });
+        }));
 
         let esp_codec = esp_codec_in.clone();
 
-        tokio::spawn(async move {
+        let mut rx_task = AbortOnDrop(tokio::spawn(async move {
             while let Some(item) = snx_receiver.next().await {
                 let codec = esp_codec.clone();
                 let result =
@@ -333,7 +340,7 @@ impl TunIPsecTunnel {
                 }
             }
             Ok::<_, anyhow::Error>(())
-        });
+        }));
 
         let session = self
             .session
@@ -476,7 +483,9 @@ impl TunIPsecTunnel {
                         .await;
                         match result {
                             Ok(Ok(packet)) => {
-                                self.send(packet).await?;
+                                if let Err(e) = self.send(packet).await {
+                                    break Err(e);
+                                }
                             },
                             Ok(Err(e)) => {
                                 error!("Failed to encode packet: {}", e);
@@ -491,6 +500,18 @@ impl TunIPsecTunnel {
                 }
             }
         };
+
+        // Abort background tasks holding clones of event_sender and the TUN handle
+        // before cleanup so the TUN fd closes immediately (Android tears down the
+        // system VPN only once the last fd reference is closed) and event channels close.
+        rekey_task.0.abort();
+        rx_task.0.abort();
+        self.sender.close_channel();
+        let _ = (&mut rekey_task.0).await;
+        let _ = (&mut rx_task.0).await;
+        drop(tun_receiver);
+        drop(dev);
+        self.cleanup().await;
 
         let _ = event_sender.send(TunnelEvent::Disconnected).await;
 
