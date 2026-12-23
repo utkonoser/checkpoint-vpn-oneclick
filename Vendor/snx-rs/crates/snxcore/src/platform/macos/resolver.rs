@@ -24,6 +24,16 @@ fn cf_string_array<I: IntoIterator<Item = String>>(values: I) -> CFArray<CFStrin
     CFArray::from_CFTypes(&items)
 }
 
+fn match_domains(config: &ResolverConfig) -> Vec<String> {
+    let mut domains: Vec<String> = config.search_domains.iter().map(|d| d.name.clone()).collect();
+    // ponytail: catch-all office DNS while the tunnel is up. Ceiling: public lookups also use
+    // corporate resolvers. Upgrade path is a user suffix list if that ever matters.
+    if config.split_dns && !config.dns_servers.is_empty() && !domains.iter().any(String::is_empty) {
+        domains.push(String::new());
+    }
+    domains
+}
+
 #[async_trait]
 impl ResolverConfigurator for MacosResolverConfigurator {
     async fn configure(&self, config: &ResolverConfig) -> anyhow::Result<()> {
@@ -37,10 +47,12 @@ impl ResolverConfigurator for MacosResolverConfigurator {
             .ok_or_else(|| anyhow!(i18n::tr!("error-no-service-connection")))?;
 
         let servers = cf_string_array(config.dns_servers.iter().map(ToString::to_string));
-        let domains = cf_string_array(config.search_domains.iter().map(|d| d.name.clone()));
+        let domains = cf_string_array(match_domains(config));
 
-        // Split DNS publishes a supplemental scoped resolver so only the pushed domains resolve
-        // through the tunnel; otherwise the domains become a global search list.
+        // Split DNS publishes a supplemental scoped resolver. An empty match domain sends every
+        // query to the tunnel DNS first: the gateway suffix list is incomplete, and public DNS
+        // sinkholes internal names such as goblitz.umadev.su to 127.0.0.127.
+        // Without split DNS the domains become a global search list.
         let domain_key = if config.split_dns {
             KEY_SUPPLEMENTAL_MATCH_DOMAINS
         } else {
@@ -104,6 +116,19 @@ pub(super) fn cleanup_stale_dns() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_dns_match_domains_include_catch_all() {
+        let mut config = crate::platform::ResolverConfig {
+            split_dns: true,
+            search_domains: vec![crate::platform::SearchDomain::new("rutube.ru", true)],
+            dns_servers: vec!["10.20.12.3".parse().unwrap()],
+        };
+        assert_eq!(super::match_domains(&config), vec!["rutube.ru".to_string(), String::new()]);
+
+        config.split_dns = false;
+        assert_eq!(super::match_domains(&config), vec!["rutube.ru".to_string()]);
+    }
+
     #[test]
     fn cf_string_array_length_matches_input() {
         assert_eq!(super::cf_string_array(Vec::<String>::new()).len(), 0);

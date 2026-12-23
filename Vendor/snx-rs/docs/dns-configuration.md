@@ -26,4 +26,4 @@ For container images which have `systemd-resovled` enabled, it may be necessary 
 
 ## macOS
 
-DNS is configured via the macOS SystemConfiguration framework (`SCDynamicStore`). Split DNS is implemented using scoped and supplemental match domains, the macOS equivalent of systemd-resolved's routing domains.
+DNS is configured via the macOS SystemConfiguration framework (`SCDynamicStore`). Split DNS is implemented using scoped and supplemental match domains, the macOS equivalent of systemd-resolved's routing domains. While split DNS is on, an empty supplemental match domain is added so names outside the gateway suffix list still resolve through the tunnel DNS servers. Public DNS often sinkholes those internal names.

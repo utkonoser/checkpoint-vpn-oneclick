@@ -422,9 +422,12 @@ impl<F: TunnelConnectorFactory + Send + Sync + 'static> ServerHandler<F> {
         let mut tunnel = handle.create_tunnel(session, command_sender).await?;
 
         let sender = self.event_sender.clone();
+        let state = self.state.clone();
         tokio::spawn(async move {
             if let Err(e) = tunnel.run(command_receiver, sender).await {
                 warn!("Tunnel error: {}", e);
+                // run() returns before the Disconnected event on setup failure.
+                state.reset();
             }
         });
 

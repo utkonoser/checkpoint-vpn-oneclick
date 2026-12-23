@@ -10,6 +10,7 @@
   - socket name `checkpoint-vpn.sock` (was `snx-rs.sock`)
   - lock `/var/run/checkpoint-vpn.lock`
   - forwarding marker `/var/run/checkpoint-vpn.forwarding`
+  - macOS split DNS adds an empty supplemental match domain so tunnel DNS also answers names outside the gateway suffix list
 - Obligation: distributing the helper requires offering the corresponding (modified) source; that source is this repository’s `Vendor/snx-rs` tree and packaging scripts under `Scripts/` / `TunnelHelper/`.
 
 The macOS Swift UI is a separate process that controls the AGPL-covered tunnel engine over a Unix socket.

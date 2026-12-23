@@ -238,6 +238,11 @@ impl TunIPsecTunnel {
         let (tun_name, dev) = {
             let tun = TunDevice::new(name_hint)?;
             let tun_name = tun.name().to_owned();
+            // Kernel names the device (utunN on macOS). The snx-tun hint is not an interface.
+            let device_config = DeviceConfig {
+                name: tun_name.clone(),
+                ..device_config
+            };
 
             Platform::get()
                 .new_network_interface()
