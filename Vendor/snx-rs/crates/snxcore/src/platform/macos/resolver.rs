@@ -26,8 +26,7 @@ fn cf_string_array<I: IntoIterator<Item = String>>(values: I) -> CFArray<CFStrin
 
 fn match_domains(config: &ResolverConfig) -> Vec<String> {
     let mut domains: Vec<String> = config.search_domains.iter().map(|d| d.name.clone()).collect();
-    // ponytail: catch-all office DNS while the tunnel is up. Ceiling: public lookups also use
-    // corporate resolvers. Upgrade path is a user suffix list if that ever matters.
+    // Catch-all so names outside the gateway suffix list still reach the stub.
     if config.split_dns && !config.dns_servers.is_empty() && !domains.iter().any(String::is_empty) {
         domains.push(String::new());
     }
@@ -42,17 +41,28 @@ impl ResolverConfigurator for MacosResolverConfigurator {
             self.store_key, config.dns_servers, config.search_domains, config.split_dns
         );
 
-        let store = SCDynamicStoreBuilder::new(STORE_NAME)
-            .build()
-            .ok_or_else(|| anyhow!(i18n::tr!("error-no-service-connection")))?;
+        // Split DNS sends every query to the local stub: public names stay on the pre-VPN
+        // resolvers, and office DNS is used only when the public answer is missing or a sinkhole.
+        // Pointing the catch-all at office DNS directly made personal-proxy include routes miss.
+        // Start the stub before opening the store: SCDynamicStore is not Send across await.
+        let servers = if config.split_dns && !config.dns_servers.is_empty() {
+            super::dns_stub::start(&config.dns_servers).await?;
+            cf_string_array(["127.0.0.1".to_string()])
+        } else {
+            cf_string_array(config.dns_servers.iter().map(ToString::to_string))
+        };
 
-        let servers = cf_string_array(config.dns_servers.iter().map(ToString::to_string));
+        let store = match SCDynamicStoreBuilder::new(STORE_NAME).build() {
+            Some(store) => store,
+            None => {
+                super::dns_stub::stop();
+                return Err(anyhow!(i18n::tr!("error-no-service-connection")));
+            }
+        };
         let domains = cf_string_array(match_domains(config));
 
-        // Split DNS publishes a supplemental scoped resolver. An empty match domain sends every
-        // query to the tunnel DNS first: the gateway suffix list is incomplete, and public DNS
-        // sinkholes internal names such as goblitz.umadev.su to 127.0.0.127.
         // Without split DNS the domains become a global search list.
+        // With split DNS an empty match domain sends every query to the stub above.
         let domain_key = if config.split_dns {
             KEY_SUPPLEMENTAL_MATCH_DOMAINS
         } else {
@@ -69,6 +79,7 @@ impl ResolverConfigurator for MacosResolverConfigurator {
             Ok(())
         } else {
             warn!("Failed to write DNS configuration to {}", self.store_key);
+            super::dns_stub::stop();
             Err(anyhow!(i18n::tr!("error-no-service-connection")))
         }
     }
@@ -84,6 +95,7 @@ impl ResolverConfigurator for MacosResolverConfigurator {
         if !store.remove(self.store_key.as_str()) {
             debug!("DNS key {} was already absent", self.store_key);
         }
+        super::dns_stub::stop();
         Ok(())
     }
 }
@@ -123,7 +135,10 @@ mod tests {
             search_domains: vec![crate::platform::SearchDomain::new("rutube.ru", true)],
             dns_servers: vec!["10.20.12.3".parse().unwrap()],
         };
-        assert_eq!(super::match_domains(&config), vec!["rutube.ru".to_string(), String::new()]);
+        assert_eq!(
+            super::match_domains(&config),
+            vec!["rutube.ru".to_string(), String::new()]
+        );
 
         config.split_dns = false;
         assert_eq!(super::match_domains(&config), vec!["rutube.ru".to_string()]);

@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod command_socket;
+mod dns_stub;
 mod ipsec_stub;
 mod keychain;
 mod machine_uuid;
